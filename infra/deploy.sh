@@ -46,9 +46,17 @@ aws iam put-role-policy --role-name $ROLE --policy-name campus-guide-least-privi
 echo "IAM: $ROLE"
 
 # 4) RAG API + 웹 화면: Lambda + API Gateway(HTTP API)
-# 생성 모델: CHAT_MODEL 환경 변수로 지정, 없으면 이 리전에서 쓸 수 있는 Claude Haiku 추론 프로필을 고른다
-CHAT_MODEL=${CHAT_MODEL:-$(aws bedrock list-inference-profiles --query \
-  "inferenceProfileSummaries[?contains(inferenceProfileId,'anthropic.claude') && contains(inferenceProfileId,'haiku')].inferenceProfileId | [-1]" --output text)}
+# 생성 모델: CHAT_MODEL 환경 변수로 지정, 없으면 Claude Haiku 추론 프로필을 최신순으로 실제 호출해 보고
+# 이 계정에서 응답하는 첫 모델을 쓴다. (목록에 있어도 계정에 접근 권한이 없는 모델이 있음)
+pick_model() {
+  for m in "$@"; do
+    aws bedrock-runtime converse --model-id "$m" --messages '[{"role":"user","content":[{"text":"hi"}]}]' \
+      --inference-config maxTokens=5 >/dev/null 2>&1 && { echo "$m"; return; }
+  done
+}
+CHAT_MODEL=${CHAT_MODEL:-$(pick_model $(aws bedrock list-inference-profiles --query \
+  "reverse(sort(inferenceProfileSummaries[?contains(inferenceProfileId,'anthropic.claude') && contains(inferenceProfileId,'haiku')].inferenceProfileId))" --output text))}
+[ -n "$CHAT_MODEL" ] || { echo "호출 가능한 Claude Haiku 모델이 없습니다. Bedrock 콘솔에서 모델 접근을 확인하세요." >&2; exit 1; }
 echo "CHAT_MODEL: $CHAT_MODEL"
 REPO_URL=https://github.com/jhj1516/campus-guide-chatbot
 (cd lambda && python3 -m zipfile -c ../app.zip app.py rag.py index.html)
