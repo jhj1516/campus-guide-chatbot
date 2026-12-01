@@ -51,8 +51,9 @@ echo "IAM: $ROLE"
 pick_model() {
   for m in "$@"; do
     aws bedrock-runtime converse --model-id "$m" --messages '[{"role":"user","content":[{"text":"hi"}]}]' \
-      --inference-config maxTokens=5 >/dev/null 2>&1 && { echo "$m"; return; }
+      --inference-config maxTokens=5 >/dev/null 2>&1 && { echo "$m"; return 0; }
   done
+  return 0  # set -e 아래에서 마지막 후보의 실패 코드가 스크립트를 멈추지 않게 한다
 }
 CHAT_MODEL=${CHAT_MODEL:-$(pick_model $(aws bedrock list-inference-profiles --query \
   "reverse(sort(inferenceProfileSummaries[?contains(inferenceProfileId,'anthropic.claude') && contains(inferenceProfileId,'haiku')].inferenceProfileId))" --output text))}
