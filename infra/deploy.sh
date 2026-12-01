@@ -39,17 +39,27 @@ aws iam put-role-policy --role-name $ROLE --policy-name campus-guide-least-privi
   \"Version\":\"2012-10-17\",\"Statement\":[
    {\"Effect\":\"Allow\",\"Action\":[\"s3:ListBucket\"],\"Resource\":\"arn:aws:s3:::$BUCKET\"},
    {\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\"],\"Resource\":\"arn:aws:s3:::$BUCKET/*\"},
-   {\"Effect\":\"Allow\",\"Action\":[\"dynamodb:PutItem\"],\"Resource\":\"arn:aws:dynamodb:$R:$ACC:table/$TABLE\"}]}"
+   {\"Effect\":\"Allow\",\"Action\":[\"s3:PutObject\"],\"Resource\":\"arn:aws:s3:::$BUCKET/index/*\"},
+   {\"Effect\":\"Allow\",\"Action\":[\"dynamodb:PutItem\"],\"Resource\":\"arn:aws:dynamodb:$R:$ACC:table/$TABLE\"},
+   {\"Effect\":\"Allow\",\"Action\":[\"bedrock:InvokeModel\"],\"Resource\":[
+     \"arn:aws:bedrock:*::foundation-model/*\",\"arn:aws:bedrock:*:$ACC:inference-profile/*\"]}]}"
 echo "IAM: $ROLE"
 
-# 4) 테스트 API: Lambda + API Gateway(HTTP API)
-(cd lambda && python3 -m zipfile -c ../app.zip app.py)
-ENV="Variables={DOCS_BUCKET=$BUCKET,LOG_TABLE=$TABLE}"
+# 4) RAG API + 웹 화면: Lambda + API Gateway(HTTP API)
+# 생성 모델: CHAT_MODEL 환경 변수로 지정, 없으면 이 리전에서 쓸 수 있는 Claude Haiku 추론 프로필을 고른다
+CHAT_MODEL=${CHAT_MODEL:-$(aws bedrock list-inference-profiles --query \
+  "inferenceProfileSummaries[?contains(inferenceProfileId,'anthropic.claude') && contains(inferenceProfileId,'haiku')].inferenceProfileId | [-1]" --output text)}
+echo "CHAT_MODEL: $CHAT_MODEL"
+REPO_URL=https://github.com/jhj1516/campus-guide-chatbot
+(cd lambda && python3 -m zipfile -c ../app.zip app.py rag.py index.html)
+ENV="Variables={DOCS_BUCKET=$BUCKET,LOG_TABLE=$TABLE,CHAT_MODEL=$CHAT_MODEL,REPO_URL=$REPO_URL,MIN_SCORE=${MIN_SCORE:-0.3}}"
 if aws lambda get-function --function-name $FN >/dev/null 2>&1; then
   aws lambda update-function-code --function-name $FN --zip-file fileb://app.zip >/dev/null
+  aws lambda wait function-updated --function-name $FN
+  aws lambda update-function-configuration --function-name $FN --timeout 29 --memory-size 512 --environment "$ENV" >/dev/null
 else
   aws lambda create-function --function-name $FN --runtime python3.12 --handler app.handler \
-    --role arn:aws:iam::$ACC:role/$ROLE --zip-file fileb://app.zip --timeout 10 --environment "$ENV" >/dev/null
+    --role arn:aws:iam::$ACC:role/$ROLE --zip-file fileb://app.zip --timeout 29 --memory-size 512 --environment "$ENV" >/dev/null
 fi
 aws lambda wait function-updated --function-name $FN
 FN_ARN=$(aws lambda get-function --function-name $FN --query Configuration.FunctionArn --output text)
@@ -61,4 +71,9 @@ if [ "$API_ID" = "None" ]; then
     --principal apigateway.amazonaws.com --source-arn "arn:aws:execute-api:$R:$ACC:$API_ID/*" >/dev/null
 fi
 rm -f app.zip
-echo "API: https://$API_ID.execute-api.$R.amazonaws.com/health"
+
+# 5) 데이터 준비: 문서 업로드 → 분할·임베딩 → 인덱스 적재
+aws s3 sync docs s3://$BUCKET/docs/ --delete --exclude "*" --include "*.md"
+aws lambda invoke --function-name $FN --cli-binary-format raw-in-base64-out --payload '{"action":"ingest"}' /tmp/ingest.json >/dev/null
+echo "INGEST: $(cat /tmp/ingest.json)"
+echo "WEB: https://$API_ID.execute-api.$R.amazonaws.com/"
