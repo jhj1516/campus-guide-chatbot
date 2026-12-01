@@ -55,9 +55,11 @@ pick_model() {
   done
   return 0  # set -e 아래에서 마지막 후보의 실패 코드가 스크립트를 멈추지 않게 한다
 }
+# Claude는 계정별 Anthropic 사용 사례 양식 제출이 필요하므로, 안 되면 Amazon Nova로 대체한다.
 CHAT_MODEL=${CHAT_MODEL:-$(pick_model $(aws bedrock list-inference-profiles --query \
-  "reverse(sort(inferenceProfileSummaries[?contains(inferenceProfileId,'anthropic.claude') && contains(inferenceProfileId,'haiku')].inferenceProfileId))" --output text))}
-[ -n "$CHAT_MODEL" ] || { echo "호출 가능한 Claude Haiku 모델이 없습니다. Bedrock 콘솔에서 모델 접근을 확인하세요." >&2; exit 1; }
+  "reverse(sort(inferenceProfileSummaries[?contains(inferenceProfileId,'anthropic.claude') && contains(inferenceProfileId,'haiku')].inferenceProfileId))" --output text) \
+  global.amazon.nova-2-lite-v1:0 apac.amazon.nova-pro-v1:0 apac.amazon.nova-lite-v1:0)}
+[ -n "$CHAT_MODEL" ] || { echo "호출 가능한 생성 모델이 없습니다. Bedrock 콘솔에서 모델 접근을 확인하세요." >&2; exit 1; }
 echo "CHAT_MODEL: $CHAT_MODEL"
 REPO_URL=https://github.com/jhj1516/campus-guide-chatbot
 (cd lambda && python3 -m zipfile -c ../app.zip app.py rag.py index.html)
